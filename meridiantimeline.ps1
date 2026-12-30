@@ -294,7 +294,15 @@ function Get-TimelineRows($Events){$groups=@{}
             'What Happened'=Limit-Text $explanation})
         $previous=$TimelineEvent.Utc}
     return $output.ToArray()}
-function Protect-ExcelValue($Value){if($Value-is[string]-and$Value-match'^[=+\-@]'){return "'$Value"};return $Value}
+function Test-LocalPath([string]$Path,[switch]$Output){
+    if([string]::IsNullOrWhiteSpace($Path)-or$Path-match'^[\\/]{2}'){throw 'Copy files to a local drive first.'}
+    if($Path-notmatch'^[A-Za-z]:\\[^:]*$'-or[IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path)).DriveType-eq'Network'){throw 'Select a local drive.'}
+    for($entry=[IO.FileInfo]::new($Path);$null-ne$entry;$entry=[IO.Directory]::GetParent($entry.FullName)){
+        if($entry.Exists-and($entry.Attributes-band[IO.FileAttributes]::ReparsePoint)){throw 'Select a path without linked directories.'}
+    }
+    if(-not$Output-and-not[IO.File]::Exists($Path)){throw 'The selected file no longer exists.'}
+}
+function Protect-ExcelValue($Value){if($Value-is[string]-and$Value-match'^(?:[\t\r\n]|[\x00-\x20]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])'){return "'$Value"};return $Value}
 function Write-Worksheet($Sheet,[string[]]$Headers,$Rows,$TableName){$items=@($Rows)
     $rowCount=$items.Count+1;$columnCount=$Headers.Count;$data=[Array]::CreateInstance([object],[int[]]@($rowCount,$columnCount));$range=$null;$table=$null
     try{for($column=0;$column-lt$columnCount;$column++){$data.SetValue($Headers[$column],0,$column)}
@@ -313,8 +321,12 @@ $ZoneBox.Add_SelectionChanged({if(-not$script:ChangingZone-and$FileList.Selected
 $AddButton.Add_Click({$dialog=New-Object Microsoft.Win32.OpenFileDialog
     $dialog.Multiselect=$true
     $dialog.Filter='Supported files (*.txt;*.csv;*.xlsx)|*.txt;*.csv;*.xlsx|TXT files (*.txt)|*.txt|CSV files (*.csv)|*.csv|Excel workbooks (*.xlsx)|*.xlsx'
-    if($dialog.ShowDialog()){foreach($path in $dialog.FileNames){if(-not@($script:Files|Where-Object Path-eq$path).Count){[void]$script:Files.Add([pscustomobject]@{Path=$path
-                    Name=[IO.Path]::GetFileName($path);ZoneId='UTC';ZoneName='UTC';Status='PENDING'})}}
+    if($dialog.ShowDialog()){
+        foreach($path in $dialog.FileNames){
+            try{Test-LocalPath $path}catch{Set-State Warning 'File rejected' $_.Exception.Message;return}
+            if(-not@($script:Files|Where-Object Path-eq$path).Count){[void]$script:Files.Add([pscustomobject]@{Path=$path
+                    Name=[IO.Path]::GetFileName($path);ZoneId='UTC';ZoneName='UTC';Status='PENDING'})}
+        }
         Update-Files ($script:Files.Count-1);Set-State Ready 'Files added' "$($script:Files.Count) file(s) added. Select each source timezone before building."}})
 $RemoveButton.Add_Click({$index=$FileList.SelectedIndex;if($index-ge 0){$script:Files.RemoveAt($index);Update-Files ([Math]::Min($index,$script:Files.Count-1))}})
 $BuildButton.Add_Click({
@@ -328,6 +340,7 @@ $BuildButton.Add_Click({
         return}
     $save=New-Object Microsoft.Win32.SaveFileDialog;$save.Filter='Excel workbook (*.xlsx)|*.xlsx';$save.FileName="meridiantimeline_$(Get-Date -Format 'yyyyMMdd_HHmmss').xlsx"
     $downloads=Join-Path([Environment]::GetFolderPath('UserProfile'))'Downloads';if(Test-Path $downloads){$save.InitialDirectory=$downloads};if(-not$save.ShowDialog()){return}
+    try{Test-LocalPath $save.FileName -Output}catch{Set-State Warning 'Output path needs review' $_.Exception.Message;return}
     $BuildButton.IsEnabled=$false;$OpenFileButton.IsEnabled=$false;$OpenFolderButton.IsEnabled=$false;$Progress.Value=2
     Set-State Processing 'Building timeline' 'Preparing secure Excel processing.';Invoke-WindowPump
     $excel=$null;$book=$null;$timelineSheet=$null;$evidenceSheet=$null;$sourceSheet=$null;$issueSheet=$null
@@ -342,6 +355,7 @@ $BuildButton.Add_Click({
             Set-State Processing 'Reading and normalizing' "$($file.Name)`r`nSource timezone: $($file.ZoneName)";Invoke-WindowPump
             $hash='';$sourceLock=$null;$sizeMb=0;$rowsRead=0;$matchedBefore=$events.Count;$profileNames='';$status='REVIEW';$columns=@()
             try{
+                Test-LocalPath $file.Path
                 $sourceLock=[IO.File]::Open($file.Path,'Open','Read','Read');$sizeMb=[Math]::Round($sourceLock.Length/1MB,2)
                 if($sourceLock.Length-gt$MaxFileBytes){throw "The file exceeds the $([int]($MaxFileBytes/1MB)) MB size limit."}
                 $hash=(Get-FileHash -LiteralPath $file.Path -Algorithm SHA256).Hash
