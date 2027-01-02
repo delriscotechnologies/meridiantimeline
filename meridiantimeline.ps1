@@ -341,6 +341,7 @@ $BuildButton.Add_Click({
     $save=New-Object Microsoft.Win32.SaveFileDialog;$save.Filter='Excel workbook (*.xlsx)|*.xlsx';$save.FileName="meridiantimeline_$(Get-Date -Format 'yyyyMMdd_HHmmss').xlsx"
     $downloads=Join-Path([Environment]::GetFolderPath('UserProfile'))'Downloads';if(Test-Path $downloads){$save.InitialDirectory=$downloads};if(-not$save.ShowDialog()){return}
     try{Test-LocalPath $save.FileName -Output}catch{Set-State Warning 'Output path needs review' $_.Exception.Message;return}
+    $script:Building=$true
     $BuildButton.IsEnabled=$false;$OpenFileButton.IsEnabled=$false;$OpenFolderButton.IsEnabled=$false;$Progress.Value=2
     Set-State Processing 'Building timeline' 'Preparing secure Excel processing.';Invoke-WindowPump
     $excel=$null;$book=$null;$timelineSheet=$null;$evidenceSheet=$null;$sourceSheet=$null;$issueSheet=$null
@@ -419,9 +420,11 @@ $BuildButton.Add_Click({
     }catch{$Progress.Value=0;Set-State Error 'Timeline could not be created' $_.Exception.Message}finally{if($book){$book.Close($false)}
     foreach($object in @($issueSheet,$sourceSheet,$evidenceSheet,$timelineSheet,$book)){Release-ComObject $object};if($excel){$excel.Quit()
         Release-ComObject $excel}
-    [GC]::Collect();[GC]::WaitForPendingFinalizers();$BuildButton.IsEnabled=$true}
+    [GC]::Collect();[GC]::WaitForPendingFinalizers();$script:Building=$false;$BuildButton.IsEnabled=$true}
 })
 $OpenFileButton.Add_Click({if(Test-Path -LiteralPath $script:OutputPath){Start-Process -FilePath $script:OutputPath}})
 $OpenFolderButton.Add_Click({if(Test-Path -LiteralPath $script:OutputPath){Start-Process -FilePath (Split-Path -Parent $script:OutputPath)}})
+$script:Building=$false
+$window.Add_Closing({param($s,$e);if($script:Building){$e.Cancel=$true}})
 $window.Add_ContentRendered({$UserInput.Focus()|Out-Null})
 [void]$window.ShowDialog()
